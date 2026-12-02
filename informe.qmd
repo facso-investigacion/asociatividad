@@ -1,0 +1,501 @@
+---
+title: "Análisis Catastro de Iniciativas de Asociatividad FACSO"
+author: "Dirección de Investigación y Publicaciones"
+date: today
+date-format: "D [de] MMMM [de] YYYY"
+lang: es
+format:
+  html:
+    embed-resources: true
+    toc: true
+    toc-title: "Contenido"
+    theme: cosmo
+    fig-width: 8
+    fig-dpi: 150
+  docx:
+    toc: false
+    fig-width: 7
+    fig-dpi: 200
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+# Todo el informe se calcula a partir de input/catastro.xlsx.
+# Para actualizarlo: reemplazar el Excel y ejecutar `quarto render informe.qmd`.
+
+source("R/funciones.R")
+suppressPackageStartupMessages({
+  library(ggplot2)
+  library(knitr)
+})
+
+ruta_xlsx <- "input/catastro.xlsx"
+
+datos    <- leer_respuestas(ruta_xlsx)
+base     <- datos$base
+registro <- leer_registro(ruta_xlsx)
+cruce    <- cruzar_registro(registro, base)
+act      <- actividades_largo(base, datos$dic_act) |> mutate(etiqueta = etiqueta_actividad(actividad))
+apo      <- apoyos_largo(base, datos$dic_apo) |> mutate(etiqueta = etiqueta_apoyo(apoyo))
+recursos <- separar_lista(base, "recursos")
+abiertas <- codificar_abiertas(base)
+
+# Formato
+pct  <- function(x, n) paste0(round(100 * x / n), "%")
+dec  <- function(x, d = 1) format(round(x, d), nsmall = d, decimal.mark = ",")
+y_o  <- function(x) if (length(x) <= 1) x else paste(paste(head(x, -1), collapse = ", "), "y", tail(x, 1))
+
+azul <- "#2A6FD6"; gris <- "#BDBDB3"
+tema_base <- theme_minimal(base_size = 11) +
+  theme(panel.grid = element_blank(), axis.text.x = element_blank(),
+        axis.title = element_blank(), plot.title.position = "plot",
+        plot.title = element_text(face = "bold", size = 13),
+        plot.subtitle = element_text(colour = "grey35"),
+        plot.caption = element_text(colour = "grey40", hjust = 0),
+        legend.position = "top", legend.justification = "left")
+
+# ---- Cifras -----------------------------------------------------------------
+N         <- nrow(base)
+n_reg     <- nrow(cruce)
+n_resp    <- sum(cruce$respondio)
+no_resp   <- cruce |> filter(!respondio)
+no_resp_reunion <- sum(no_resp$participo_reunion)
+n_hoja    <- sum(cruce$contesto_segun_hoja)
+omitidas_hoja <- cruce |> filter(respondio, !contesto_segun_hoja) |> pull(nombre)
+n_activas <- sum(base$activa == "Sí", na.rm = TRUE)
+
+deptos <- c("Antropología", "Educación", "Psicología", "Sociología", "Trabajo Social")
+dif_depto <- cruce |> filter(respondio, unidad %in% deptos, unidad != depto_encuesta)
+
+ids_apoyos <- unique(apo$id)
+n_apo      <- length(ids_apoyos)
+n_sin_apo  <- N - n_apo
+
+# Perfil
+anios       <- base$anio_creacion
+n_hasta2016 <- sum(anios <= 2016, na.rm = TRUE)
+n_desde2020 <- sum(anios >= 2020, na.rm = TRUE)
+mediana_acad <- median(base$n_academicos, na.rm = TRUE)
+min_politica <- 3   # mínimo de académicos para el reconocimiento en la política vigente
+bajo_minimo <- base |> filter(n_academicos < min_politica) |> arrange(n_academicos, nombre)
+n_chicas    <- nrow(bajo_minimo)
+n_una       <- sum(base$n_academicos == 1, na.rm = TRUE)
+n_cambio    <- sum(base$coord_desde >= 2024, na.rm = TRUE)
+n_cambio_ult <- sum(base$coord_desde == max(base$coord_desde, na.rm = TRUE), na.rm = TRUE)
+anio_ult    <- max(base$coord_desde, na.rm = TRUE)
+anio_catastro <- max(as.integer(format(base$fecha, "%Y")), na.rm = TRUE)
+fundador    <- base |> filter(coord_desde == anio_creacion)
+n_fund_antiguos <- sum(fundador$anio_creacion <= 2011)
+no_reconocidas <- cruce |> filter(unidad == "No reconocido", respondio)
+
+# Actividades
+act_por_ini <- act |> group_by(id, nombre) |> summarise(n_act = sum(si, na.rm = TRUE), .groups = "drop")
+act_res <- act |> group_by(etiqueta, ambito) |> summarise(n = sum(si, na.rm = TRUE), .groups = "drop")
+n_act    <- function(lbl) act_res$n[act_res$etiqueta == lbl]
+n_inv_ext  <- n_act("Investigación con fondos externos")
+n_inv_sin  <- n_act("Investigación sin financiamiento")
+n_inv_fac  <- n_act("Investigación con fondos de la Facultad")
+n_post_ext <- n_act("Postulación a fondos externos")
+n_post_fac <- n_act("Postulación a fondos de la Facultad")
+n_pub      <- n_act("Publicaciones conjuntas")
+n_revista  <- n_act("Gestión de una revista")
+n_itep     <- n_act("Inclusión de estudiantes ITEP")
+n_diplo    <- n_act("Diplomados o educación continua")
+n_territ   <- n_act("Trabajo con org. territoriales o sociales")
+n_conv_pub <- n_act("Convenios con instituciones públicas")
+n_conv_priv <- n_act("Convenios con instituciones privadas")
+n_tot_act  <- n_distinct(act$var)
+
+sin_ext <- act |> filter(etiqueta == "Investigación con fondos externos", !si) |>
+  left_join(act_por_ini, by = c("id", "nombre")) |> arrange(desc(n_act))
+
+# Recursos
+rec_res  <- recursos |> count(valor, sort = TRUE)
+n_rec    <- function(lbl) sum(rec_res$n[rec_res$valor == lbl])
+con_horas <- recursos |> filter(str_detect(valor, "^Reconocimiento de horas")) |> distinct(id)
+n_sin_horas <- N - nrow(con_horas)
+n_un_recurso <- recursos |> count(id) |> filter(n == 1) |> nrow()
+n_fin_ext_rec <- n_rec("Financiamiento externo")
+n_fin_dep_rec <- n_rec("Financiamiento de su Departamento")
+n_asist  <- n_rec("Asistentes de investigación y/o gestión")
+n_redes  <- n_rec("Redes Sociales activas")
+
+# Interdisciplina y redes
+integr <- separar_lista(base, "deptos_integr") |> count(id, name = "n_deptos")
+base_i <- base |> left_join(integr, by = "id") |>
+  mutate(multi = n_deptos > 1,
+         con_otras_fac = !is.na(otras_fac) & !str_detect(otras_fac, "^No participan"))
+n_multi  <- sum(base_i$multi, na.rm = TRUE)
+n_otras_fac <- sum(base_i$con_otras_fac)
+fac_res <- separar_lista(base_i |> filter(con_otras_fac), "otras_fac") |> count(valor, sort = TRUE)
+fac_top <- fac_res |> filter(n == max(n))
+multi_depto <- base_i |> group_by(depto) |>
+  summarise(Iniciativas = n(), multi = sum(multi, na.rm = TRUE), .groups = "drop") |>
+  arrange(desc(Iniciativas), desc(multi))
+deptos_mono <- multi_depto |> filter(multi == 0)
+red <- red_departamentos(base)
+pares_con <- red$aristas |> filter(n > 0)
+par_top   <- red$aristas |> slice_max(n, n = 1, with_ties = FALSE)
+n_univ_nac <- sum(base$univ_nac == "Sí", na.rm = TRUE)
+n_univ_ext <- sum(base$univ_ext == "Sí", na.rm = TRUE)
+n_actores  <- sum(base$actores_ext == "Sí", na.rm = TRUE)
+
+# Estudiantes
+n_con_pre  <- sum(base$pregrado == "Sí", na.rm = TRUE)
+n_con_post <- sum(base$postgrado == "Sí", na.rm = TRUE)
+tot_pre  <- sum(base$n_pregrado, na.rm = TRUE)
+tot_post <- sum(base$n_postgrado, na.rm = TRUE)
+pre_ts   <- sum(base$n_pregrado[base$depto == "Trabajo Social"], na.rm = TRUE)
+n_ts     <- sum(base$depto == "Trabajo Social")
+n_informal <- sum(str_detect(str_to_lower(base$integracion), "invitaci|propia iniciativa"), na.rm = TRUE)
+
+# Apoyos
+apo_res <- apo |> group_by(etiqueta) |>
+  summarise(media = mean(puntaje), muy = sum(nivel == "Muy importante"),
+            top2 = sum(puntaje >= 4), bajo = sum(puntaje <= 2), n = n(), .groups = "drop") |>
+  arrange(desc(media))
+ap <- function(lbl) apo_res |> filter(etiqueta == lbl)
+ap_horas <- ap("Horas reconocidas en la carga académica")
+ap_com   <- ap("Cobertura y apoyo comunicacional")
+ap_form  <- ap("Apoyo para formular proyectos")
+ap_integ <- ap("Reconocer integrantes de otras unidades")
+ap_web   <- ap("Sitio web en el ecosistema FACSO")
+ap_logo  <- ap("Rediseño de logo y sitio web")
+ap_tall  <- ap("Talleres de formación y actualización")
+ap_pres  <- ap("Gestión de presupuesto interdepartamental")
+rank_de  <- function(lbl) which(apo_res$etiqueta == lbl)
+
+# Respuestas abiertas
+n_abiertas <- base |> filter(!is.na(otro_apoyo), str_length(str_squish(otro_apoyo)) > 3) |> nrow()
+ab <- function(t) abiertas$n[abiertas$tema == t]
+```
+
+<!-- ## Resumen ejecutivo -->
+
+<!-- Los núcleos y programas de FACSO son productivos pero funcionan con muy poca estructura: lo que más piden es tiempo reconocido en la carga académica, no marca ni capacitación. Respondieron `r n_resp` de las `r n_reg` iniciativas registradas (`r pct(n_resp, n_reg)`), y `r n_activas` de `r N` declaran estar activas.
+
+- **Productivas con recursos mínimos.** El `r pct(n_pub, N)` publica en conjunto y el `r pct(n_post_ext, N)` postuló a fondos externos en 2025-2026. Pero el `r pct(n_inv_sin, N)` también hace investigación sin financiamiento, y `r n_un_recurso` de `r N` declaran contar con un solo recurso.
+- **El tiempo es el cuello de botella.** "Reconocimiento de horas en la carga académica" es el apoyo mejor evaluado (`r dec(ap_horas$media)` de 5; "muy importante" para `r ap_horas$muy` de `r ap_horas$n`). Hoy `r n_sin_horas` de `r N` iniciativas no tienen ningún reconocimiento de horas.
+- **El financiamiento está en los proyectos, no en el núcleo.** `r n_inv_ext` iniciativas hicieron investigación con fondos externos, pero solo `r n_fin_ext_rec` declaran el financiamiento externo como recurso propio.
+- **La interdisciplina existe, pero es desigual.** `r n_multi` de `r N` integran más de un departamento FACSO y `r n_otras_fac` tienen investigadores de otras unidades de la Universidad.
+- **Los núcleos ya forman estudiantes.** `r n_con_pre` tienen estudiantes de pregrado y `r n_con_post` de postgrado (unos `r tot_pre` y `r tot_post`, respectivamente).
+- **Recambio y dependencia de fundadores.** `r n_cambio` iniciativas cambiaron de coordinación desde 2024, mientras `r nrow(fundador)` siguen con quien las fundó.
+
+Para la política, esto sugiere cuatro ejes: reconocer horas, crear un fondo basal concursable con rendición simple, ordenar el ciclo de vida (registro, informe anual, tránsito a programa, cierre) y dar soporte transversal de postulación y comunicación. -->
+
+## Cobertura y calidad de los datos
+
+El catastro cubre `r n_resp` de las `r n_reg` iniciativas del registro (`r pct(n_resp, n_reg)`).
+
+```{r}
+#| label: tbl-cobertura
+cruce |>
+  mutate(unidad = recode(unidad, "Facultad" = "Programas de Facultad",
+                         "No reconocido" = "Sin reconocimiento formal")) |>
+  group_by(`Unidad (registro)` = unidad) |>
+  summarise(`Iniciativas registradas` = n(), Respondieron = sum(respondio), .groups = "drop") |>
+  arrange(desc(`Iniciativas registradas`)) |>
+  kable()
+```
+
+Sin respuesta: `r y_o(no_resp$nombre)`.
+
+## Perfil: tamaño, antigüedad y liderazgo
+
+La iniciativa típica tiene `r mediana_acad` académicos FACSO y se creó hacia `r floor(median(anios, na.rm = TRUE))`. Bajo ese promedio, sin embargo, conviven núcleos consolidados con grupos muy pequeños.
+
+### Tamaño
+
+Las iniciativas tienen entre `r min(base$n_academicos, na.rm = TRUE)` y `r max(base$n_academicos, na.rm = TRUE)` académicos FACSO (mediana `r mediana_acad`; `r sum(base$n_academicos, na.rm = TRUE)` participaciones, con posibles personas repetidas). `r n_chicas` tienen menos de `r min_politica` académicos integrantes, el mínimo que exige la política actual para el reconocimiento:
+
+```{r}
+#| label: lista-bajo-minimo
+#| results: asis
+cat(paste0("- ", bajo_minimo$nombre, " (", bajo_minimo$depto, "): ",
+           bajo_minimo$n_academicos, " ",
+           if_else(bajo_minimo$n_academicos == 1, "académico", "académicos")),
+    sep = "\n")
+```
+
+La lista completa de iniciativas y su número de académicos está en el anexo.
+
+
+### Antigüedad y coordinación 
+
+`r n_hasta2016` se crearon en 2016 o antes, y la más antigua data de `r min(anios, na.rm = TRUE)`. Solo `r n_desde2020` nacieron desde 2020.
+
+Se observan atisbos de renovación, al menos en las coordinaciones:  `r n_cambio` iniciativas cambiaron de coordinación entre 2024 y `r anio_ult` (`r n_cambio_ult` en `r anio_ult`). Con todo, en `r nrow(fundador)` iniciativas coordina hoy quien las fundó; en `r n_fund_antiguos` de ellas, desde 2011 o antes.
+
+```{r}
+#| label: tbl-sin-cambio-coordinacion
+#| tbl-cap: "Iniciativas que nunca han cambiado de coordinación (coordinación vigente desde el año de creación)"
+fundador |>
+  arrange(anio_creacion, nombre) |>
+  transmute(Iniciativa = nombre,
+            Departamento = depto,
+            `Año de creación` = anio_creacion,
+            `Años con la misma coordinación` = anio_catastro - anio_creacion) |>
+  kable()
+```
+
+La lista completa de iniciativas, con su año de creación y el año desde el que ejerce la coordinación actual, está en el anexo.
+
+
+## Interdisciplina y redes
+
+`r n_multi` de `r N` iniciativas reúnen académicos de más de un departamento FACSO, pero la interdisciplina depende mucho del departamento de origen.
+
+```{r}
+#| label: tbl-interdisciplina
+multi_depto |>
+  rename(`Departamento declarado` = depto, `Con más de un depto. FACSO` = multi) |>
+  kable()
+```
+
+Las colaboraciones más comunes se dan entre Sociología y Antropología (7 colaboraciones), Sociología y Psicología (6 colaboraciones) y Psicología y Antropología (5 colaboraciones). El departamento de Educación es que tiene más iniciativas conformadas exclusivamente por académicos de su claustro.
+
+```{r}
+#| label: fig-red-deptos
+#| fig-height: 5.6
+#| fig-width: 7
+# Disposición fija en círculo (de mayor a menor número de iniciativas, desde arriba
+# en sentido horario) para que el gráfico sea idéntico en cada ejecución.
+k <- nrow(red$nodos)
+pos <- red$nodos |>
+  mutate(ang = pi / 2 - 2 * pi * (row_number() - 1) / k,
+         x = cos(ang), y = sin(ang),
+         lx = x * 1.2, ly = y * 1.2,
+         hj = case_when(x > 0.3 ~ 0, x < -0.3 ~ 1, TRUE ~ 0.5),
+         vj = case_when(y > 0.5 ~ 0, y < -0.5 ~ 1, TRUE ~ 0.5),
+         etiqueta = paste0(depto, "\n", iniciativas, " iniciativas\n(", solo_depto, " solo del depto.)"))
+ari <- pares_con |>
+  left_join(pos |> select(depto, x, y), by = c("desde" = "depto")) |>
+  left_join(pos |> select(depto, xend = x, yend = y), by = c("hasta" = "depto")) |>
+  mutate(xm = (x + xend) / 2, ym = (y + yend) / 2)
+
+ggplot() +
+  geom_segment(data = ari, aes(x, y, xend = xend, yend = yend, linewidth = n),
+               colour = azul, alpha = 0.55, lineend = "round") +
+  geom_label(data = ari, aes(xm, ym, label = n), size = 3.4, label.size = 0,
+             fill = "white", colour = "grey15") +
+  geom_point(data = pos, aes(x, y, size = iniciativas), colour = "grey35", fill = "grey88",
+             shape = 21, stroke = 0.6) +
+  geom_text(data = pos, aes(lx, ly, label = etiqueta, hjust = hj, vjust = vj), size = 3.3,
+            lineheight = 0.9, colour = "grey15") +
+  scale_linewidth_continuous(range = c(0.6, 7), guide = "none") +
+  scale_size_continuous(range = c(9, 20), guide = "none") +
+  coord_equal(xlim = c(-1.9, 1.9), ylim = c(-1.25, 1.45), clip = "off") +
+  labs(subtitle = "Número de iniciativas que comparten académicos de cada par de departamentos FACSO",
+       caption = paste0("Grosor de la línea: iniciativas compartidas. Tamaño del círculo: iniciativas con ",
+                        "integrantes del departamento.\nFuente: catastro de asociatividad FACSO, n = ", N, ".")) +
+  theme_void(base_size = 11) +
+  theme(plot.title = element_text(face = "bold", size = 13),
+        plot.subtitle = element_text(colour = "grey35"),
+        plot.caption = element_text(colour = "grey40", hjust = 0),
+        plot.title.position = "plot", plot.caption.position = "plot",
+        plot.margin = margin(5, 10, 5, 10))
+```
+
+
+### Otras unidades de la Universidad
+
+`r n_otras_fac` iniciativas tienen investigadores de otras facultades o institutos, sobre todo de `r y_o(str_remove(fac_top$valor, "^Facultad de "))` (`r fac_top$n[1]` cada una). 
+
+```{r}
+#| label: fig-otras-facultades
+#| fig-height: 3.6
+fac_res |>
+  mutate(unidad = str_remove(valor, "^Facultad de "),
+         top = n == max(n)) |>
+  arrange(n, desc(unidad)) |>
+  mutate(unidad = factor(unidad, levels = unidad)) |>
+  ggplot(aes(n, unidad, fill = top)) +
+  geom_col(width = 0.65) +
+  geom_text(aes(label = n), hjust = -0.4, size = 3.4) +
+  scale_fill_manual(values = c(`TRUE` = azul, `FALSE` = gris), guide = "none") +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.1))) +
+  labs(title = paste0(n_otras_fac, " de ", N, " iniciativas colaboran con otras unidades de la Universidad"),
+       subtitle = "Número de iniciativas con investigadores de cada facultad o instituto",
+       caption = paste0("Una iniciativa puede colaborar con varias unidades.\n",
+                        "Fuente: catastro de asociatividad FACSO, n = ", N, ".")) +
+  tema_base +
+  theme(plot.caption.position = "plot")
+```
+
+```{r}
+#| label: datos-multi-facultad
+multi_fac <- separar_lista(base_i |> filter(con_otras_fac), "otras_fac") |>
+  mutate(valor = str_remove(valor, "^Facultad de ")) |>
+  group_by(id) |>
+  summarise(n_unidades = n(), unidades = paste(sort(valor), collapse = ", "), .groups = "drop") |>
+  filter(n_unidades > 1) |>
+  left_join(base |> select(id, nombre, depto), by = "id") |>
+  arrange(desc(n_unidades), nombre)
+```
+
+Las siguientes `r nrow(multi_fac)` iniciativas colaboran con más de una Facultad o Instituto:
+
+```{r}
+#| label: tbl-multi-facultad
+multi_fac |>
+  transmute(Iniciativa = nombre,
+            Departamento = depto,
+            `N.º de unidades` = n_unidades,
+            `Unidades con que colabora` = unidades) |>
+  kable()
+```
+
+### Redes Externas y Vinculación con el medio.
+
+
+`r n_univ_nac` colaboran con otras universidades nacionales, `r n_univ_ext` con universidades extranjeras y `r n_actores` con actores del Estado, la sociedad civil o el sector privado. `r n_territ` trabajan con organizaciones territoriales o sociales y `r n_conv_pub` tienen convenios con instituciones públicas, pero solo `r n_conv_priv` con privados.
+
+## Actividades 2025-2026 y financiamiento
+
+La producción académica es alta: EL 89% de las iniciativas realiza publicaciones conjuntas, el 79% postula a fondos externos y el 71% participa en congresos, seminarios y coloquios. Sin embargo, buena parte ocurre sin financiamiento: `r n_inv_sin` de `r N` iniciativas investigaron sin fondos.
+
+```{r}
+#| label: fig-actividades
+#| fig-height: 5.2
+foco <- c("Investigación sin financiamiento", "Investigación con fondos externos")
+act_res |>
+  mutate(etiqueta = reorder(etiqueta, n), foco = etiqueta %in% foco) |>
+  ggplot(aes(n, etiqueta, fill = foco)) +
+  geom_col(width = 0.65) +
+  geom_text(aes(label = paste0(round(100 * n / N), "% (", n, ")")), hjust = -0.1, size = 3.4) +
+  scale_fill_manual(values = c(`TRUE` = azul, `FALSE` = gris), guide = "none") +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.18))) +
+  labs(title = paste0(pct(n_inv_sin, N), " investigó sin financiamiento; ",
+                      pct(n_inv_ext, N), " con fondos externos"),
+       subtitle = "Porcentaje de iniciativas que realizó cada actividad en 2025-2026",
+       caption = paste0("Fuente: catastro de asociatividad FACSO, n = ", N, " iniciativas.")) +
+  tema_base
+```
+
+Pese a que `r n_inv_ext` hicieron investigación con fondos externos, solo `r n_fin_ext_rec` declaran el financiamiento externo como recurso propio y `r n_fin_dep_rec` reciben fondos de su departamento. Es decir, es posible que varias iniciativas financien investigación a partir de fondos individuales de uno de sus miembros. 
+
+Las `r nrow(sin_ext)` iniciativas sin fondos externos no están inactivas. Comparadas con las que sí los tienen, investigan más sin financiamiento y se apoyan más en diplomados, revistas y convenios con privados, pero postulan menos a los fondos de la Facultad:
+
+## Participación de estudiantes
+
+Los núcleos son ya un espacio formativo: `r n_con_pre` de `r N` integran estudiantes de pregrado y `r n_con_post` de postgrado, unos `r tot_pre` y `r tot_post` en total (cifras aproximadas, porque algunas vienen en texto libre).
+
+Fuera del caso particular de Trabajo Social, predominan vías "informales" de ingreso ed los estudiantes, como las tesis, las ayudantías y las prácticas; `r n_informal` iniciativas declaran que los estudiantes llegan "por invitación" o "por propia iniciativa". Solo `r n_itep` incluyeron estudiantes ITEP y `r n_diplo` dictaron diplomados o cursos de educación continua.
+
+## Recursos actuales y apoyos que piden
+
+### Recursos
+
+```{r}
+#| label: fig-recursos
+#| fig-height: 3.6
+rec_res |>
+  mutate(valor = str_replace(valor, "Redes Sociales", "Redes sociales"),
+         valor = reorder(valor, n),
+         foco = str_detect(valor, "^Reconocimiento de horas")) |>
+  ggplot(aes(n, valor, fill = foco)) +
+  geom_col(width = 0.65) +
+  geom_text(aes(label = paste0(round(100 * n / N), "% (", n, ")")), hjust = -0.1, size = 3.4) +
+  scale_fill_manual(values = c(`TRUE` = azul, `FALSE` = gris), guide = "none") +
+  scale_x_continuous(limits = c(0, N), expand = expansion(mult = c(0, 0.02))) +
+  labs(title = paste0(n_sin_horas, " de ", N, " iniciativas no tienen horas reconocidas; ",
+                      n_un_recurso, " cuentan con un solo recurso"),
+       subtitle = "Recursos con que cuenta cada iniciativa hoy (escala: total de iniciativas)",
+       caption = paste0("Fuente: catastro de asociatividad FACSO, n = ", N,
+                        " iniciativas. En azul, reconocimiento de horas.")) +
+  tema_base +
+  theme(plot.caption.position = "plot")
+```
+
+Los recursos más más comunes son redes sociales activas (`r n_redes` de `r N`) y horas reconocidas de investigación (`r n_rec("Reconocimiento de horas de investigación")`) o de gestión (`r n_rec("Reconocimiento de horas de gestión")`). Solo `r n_asist` tienen asistentes, y `r n_un_recurso` cuentan con un único recurso.
+
+
+### Necesidades
+
+Las iniciativas priorizan el reconocimiento de la participación de académicos de la Facultad como de otras unidades, visibilidad y ayuda para postular. Las mejoras de imagen y la capacitación de habilidades se consieran menos relevantes. 
+
+```{r}
+#| label: fig-apoyos
+#| fig-height: 4.6
+orden <- apo_res$etiqueta
+etiq_nivel <- c("Nada importante" = "Nada", "Poco importante" = "Poco",
+                "Moderadamente importante" = "Moderada", "Importante" = "Importante",
+                "Muy importante" = "Muy importante")
+apo |>
+  count(etiqueta, nivel) |>
+  mutate(etiqueta = factor(etiqueta, levels = rev(orden)),
+         nivel = factor(etiq_nivel[as.character(nivel)], levels = etiq_nivel)) |>
+  ggplot(aes(n, etiqueta, fill = nivel)) +
+  geom_col(width = 0.7, position = position_stack(reverse = TRUE)) +
+  # "Muy importante" es el último tramo: su centro está en n - muy / 2.
+  geom_text(data = apo_res |> filter(muy > 0) |> mutate(etiqueta = factor(etiqueta, levels = rev(orden))),
+            aes(x = n - muy / 2, y = etiqueta, label = muy), inherit.aes = FALSE,
+            colour = "white", size = 3.2) +
+  geom_text(data = apo_res |> mutate(etiqueta = factor(etiqueta, levels = rev(orden))),
+            aes(x = max(apo_res$n) + 2.2, y = etiqueta, label = dec(media)),
+            inherit.aes = FALSE, size = 3.4) +
+  annotate("text", x = max(apo_res$n) + 2.2, y = length(orden) + 0.7, label = "Media",
+           size = 3.2, colour = "grey35") +
+  scale_fill_manual(values = c("Nada" = "#A8A89E", "Poco" = "#CFCFC6", "Moderada" = "#EDEDE8",
+                               "Importante" = "#A9C6F0", "Muy importante" = azul), name = NULL) +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.02))) +
+  coord_cartesian(clip = "off") +
+  labs(title = paste0("Reconocer horas en la carga académica es el apoyo más valorado"),
+       subtitle = paste0("Importancia de cada apoyo según ", n_apo,
+                         " iniciativas, ordenado por puntaje medio (1 a 5)"),
+       caption = "Número en la barra: iniciativas que marcaron «muy importante».") +
+  tema_base +
+  theme(plot.margin = margin(5, 25, 5, 5))
+```
+
+### Respuestas Abiertas
+
+`r n_abiertas` iniciativas respondieron "¿qué otro apoyo necesita?". Se codificaron por palabras clave con ayuda de Inteligencia Artificial. Una respuesta puede caer en más de un tema.
+
+```{r}
+#| label: tbl-abiertas
+abiertas |>
+  filter(n > 0) |>
+  arrange(desc(n)) |>
+  transmute(Tema = tema, Respuestas = n) |>
+  kable()
+```
+
+
+## Anexo: académicos integrantes por iniciativa
+
+Número de académicos FACSO que integran cada iniciativa, según lo declarado en el catastro (`r N` iniciativas que respondieron). Se marcan las que no alcanzan el mínimo de `r min_politica` de la política actual.
+
+```{r}
+#| label: tbl-anexo-academicos
+base |>
+  arrange(desc(n_academicos), nombre) |>
+  transmute(Iniciativa = nombre,
+            Departamento = depto,
+            `Académicos FACSO` = n_academicos,
+            `Bajo el mínimo` = if_else(n_academicos < min_politica, "Sí", "")) |>
+  kable()
+```
+
+## Anexo: antigüedad y coordinación por iniciativa
+
+Año de creación y año desde el que ejerce la coordinación actual, según lo declarado en el catastro, ordenado de la iniciativa más antigua a la más reciente.
+
+```{r}
+#| label: tbl-anexo-coordinacion
+base |>
+  arrange(anio_creacion, nombre) |>
+  transmute(Iniciativa = nombre,
+            Departamento = depto,
+            `Año de creación` = anio_creacion,
+            `Coordinación desde` = coord_desde,
+            `Cambió de coordinación` = case_when(
+              is.na(coord_desde) | is.na(anio_creacion) ~ "Sin dato",
+              coord_desde == anio_creacion ~ "No",
+              TRUE ~ "Sí")) |>
+  kable()
+```
